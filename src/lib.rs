@@ -18,8 +18,9 @@ pub mod runtime;
 pub mod support;
 
 use mod_api::{
-    self, ConfigLoadingEvent, ConfigReloadingEvent, Flow, Hooks, HostSide, LoopContext,
-    PlaySoundEvent, RegisterCommandsEvent, RegisterConfigsEvent, RunModCommandEvent, ServerHost,
+    self, ClientHost, CommandEvent, ConfigLoadingEvent, ConfigReloadingEvent, Flow, Hooks,
+    HostSide, LoopContext, PlaySoundEvent, RegisterClientCommandsEvent, RegisterCommandsEvent,
+    RegisterConfigsEvent, RunModCommandEvent, ServerHost,
 };
 
 /// The hook object: it holds nothing. The switches, the listen switch and the heard names
@@ -58,6 +59,21 @@ impl Hooks for Mod {
         event: &mut RunModCommandEvent<'_>,
     ) -> Flow {
         support::run_command(host, event)
+    }
+
+    /// Declare `/bwncr-listen` and `/bwncr-heard [n]` in this client's own tree: the capture
+    /// switch and the feed are the client's, not the server's.
+    fn register_client_commands(
+        &self,
+        _host: &mut dyn ClientHost,
+        event: &mut RegisterClientCommandsEvent<'_>,
+    ) {
+        support::declare_client_commands(event.commands);
+    }
+
+    /// Answer this client's `/bwncr-listen` / `/bwncr-heard`; everything else goes on.
+    fn command(&self, host: &mut dyn ClientHost, event: &mut CommandEvent<'_>) -> Flow {
+        support::client_command(host, event)
     }
 
     /// A sound is about to play on this client: upstream's `PlaySoundEvent` listener. The

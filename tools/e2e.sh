@@ -8,8 +8,9 @@
 #      and leaves everything else alone;
 #   3. `/bwncr silence` / `/bwncr allow` edit the custom list and rewrite
 #      config/bwncr-common.toml;
-#   4. `/bwncr listen` + `/bwncr heard` really observe the sounds this client
-#      hears (a `/playsound` round trip), which is upstream's `/listen`
+#   4. `/bwncr-listen` + `/bwncr-heard` really observe the sounds this client
+#      hears (a `/playsound` round trip), which is upstream's `/listen`, and the
+#      capture stays the client's own: a LAN guest cannot read the host's
 #      discovery command;
 #   5. the control run on an unmodified, launcher-built game sees no `bwncr`
 #      command, so the replies above come from the port.
@@ -38,7 +39,7 @@ set -euo pipefail
 
 CLONE=/home/adlf/Desktop/all_the_mods_10_rust_rewrite
 PORT=$CLONE/ports/bwncr
-SHARED=$CLONE/ports/_shared/bin/horizon-1d63e0a5
+SHARED=$CLONE/ports/_shared/bin/horizon-7ec3f5b
 CTL=${CTL:-$SHARED/horizon-ctl}
 # A launcher-built game carrying this package. The old default (the retired
 # `tools/horizon.py build` output) no longer exists; the script fails with
@@ -47,6 +48,7 @@ GAME=${GAME:-$PORT/target/horizon-cargo/fast/horizon-client}
 CONTROL_GAME=${CONTROL_GAME:-$SHARED/horizon-client}
 RES=${RES:-${HORIZON_RES:-/home/adlf/Desktop/horizon/.local/horizon-client/26.3}}
 SOCK=${SOCK:-/tmp/opencode/bwncr-e2e.sock}
+GSOCK=${GSOCK:-/tmp/opencode/bwncr-e2e-guest.sock}
 LOG=${LOG:-/tmp/opencode/bwncr-e2e.log}
 NEGATIVE=${NEGATIVE:-0}
 SELFTEST=${SELFTEST:-0}
@@ -63,6 +65,7 @@ fail() {
 }
 
 ctl() { "$CTL" --socket "$SOCK" "$@"; }
+gctl() { "$CTL" --socket "$GSOCK" "$@"; }
 
 SCRATCH=""
 SCRATCH2=""
@@ -79,6 +82,7 @@ launch_game() { # launch_game <game binary> [extra args...]
 cleanup() {
     local rc=$? pid
     ctl quit >/dev/null 2>&1 || true
+    gctl quit >/dev/null 2>&1 || true
     pid=$(cat "$PIDFILE" 2>/dev/null || true)
     if [ -n "${pid:-}" ]; then
         for _ in $(seq 1 100); do
@@ -151,7 +155,7 @@ ctl wait-ready 120
 
 echo "== 1. the defaults are upstream's =="
 say "/bwncr status"
-expect_chat "bwncr: silenceWither=on silenceTrader=on silenceDragon=on silenceLightning=on custom=0 debug=off listen=off" \
+expect_chat "bwncr: silenceWither=on silenceTrader=on silenceDragon=on silenceLightning=on custom=0 debug=off" \
     "status reports upstream's defaults"
 
 echo "== 2. the policy silences the upstream names and only them =="
@@ -191,15 +195,60 @@ grep -q '^silenceWither = true$' "$CONFIG_FILE" || fail "config lost silenceWith
 grep -q '^silenceUs = \[""\]$' "$CONFIG_FILE" || fail "config lost the default silenceUs entry"
 echo "OK: config $CONFIG_FILE carries the defaults"
 
-echo "== 4. /bwncr listen observes the sounds this client hears =="
-say "/bwncr listen"
+echo "== 4. /bwncr-listen observes the sounds this client hears =="
+say "/bwncr-listen"
 expect_chat "bwncr: listen on" "listen on"
-ctl command "playsound minecraft:entity.cow.ambient master @a 0 0 0 1 1" >/dev/null
+ctl command "playsound minecraft:entity.cow.ambient master @a ~ ~ ~ 1 1" >/dev/null
 ctl wait 6 >/dev/null
-say "/bwncr heard 8"
+say "/bwncr-heard 8"
 expect_chat "minecraft:entity.cow.ambient" "the played sound reached the feed"
-say "/bwncr listen"
+say "/bwncr-listen"
 expect_chat "bwncr: listen off" "listen off"
+
+echo "== 4b. the capture is this client's own: a guest cannot read the host's =="
+# Upstream's rule is a client listener; the old port exposed the toggle and the feed as
+# server commands, so a LAN guest could switch on the host client's capture and read its
+# sound names. The commands are now in each client's own tree.
+gctl quit >/dev/null 2>&1 || true
+rm -f "$GSOCK" 2>/dev/null || true
+LAN=$(ctl lan open 0 commands || true)
+echo "  lan open: $LAN"
+PORT_NUMBER=$(jq -r '.port // "null"' <<<"$LAN" 2>/dev/null || echo null)
+[ "$PORT_NUMBER" != "null" ] || fail "the host did not open its world to LAN: $LAN"
+GUEST_HOME=$(mktemp -d /tmp/opencode/bwncr-guest.XXXXXX)
+GUEST_LAUNCH=$(HORIZON_HOME=$GUEST_HOME/home "$CTL" --socket "$GSOCK" launch --game "$GAME" --headless \
+    --resources "$RES" --no-pause 2>&1 || true)
+echo "  guest launch: $GUEST_LAUNCH"
+grep -q '"ok":true' <<<"$GUEST_LAUNCH" || fail "the guest game did not start: $GUEST_LAUNCH"
+CONNECT=$(gctl connect "127.0.0.1:$PORT_NUMBER" Guest || true)
+echo "  connect: $CONNECT"
+gctl wait-for loaded --timeout 300 >/dev/null \
+    || fail "the guest never loaded: $(gctl status | jq -c '{screen, server}' 2>/dev/null || true)"
+gctl wait 40 >/dev/null
+gctl chat "/bwncr-listen" >/dev/null
+gctl wait 6 >/dev/null
+gctl messages 12 | jq -r '.chat[]' | grep -q "bwncr: listen on" \
+    || fail "the guest's client command did not answer in its own chat"
+ctl chat "/bwncr-listen" >/dev/null
+ctl wait 6 >/dev/null
+# A sound only the host's client is sent: the guest never hears it.
+ctl command "playsound minecraft:entity.pig.ambient master @s ~ ~ ~ 1 1" >/dev/null
+ctl wait 10 >/dev/null
+ctl chat "/bwncr-heard 8" >/dev/null
+ctl wait 6 >/dev/null
+check_text "$(chat_lines)" "minecraft:entity.pig.ambient" "the host's own capture records it"
+gctl chat "/bwncr-heard 8" >/dev/null
+gctl wait 6 >/dev/null
+GUEST_HEARD=$(gctl messages 16 | jq -r '.chat[]' | grep -m1 '^bwncr: heard' || true)
+if grep -qF "minecraft:entity.pig.ambient" <<<"$GUEST_HEARD"; then
+    fail "the guest read the host client's sounds: $GUEST_HEARD"
+fi
+gctl chat "/bwncr-listen" >/dev/null
+ctl chat "/bwncr-listen" >/dev/null
+ctl wait 6 >/dev/null
+gctl quit >/dev/null 2>&1 || true
+rm -rf "$GUEST_HOME" 2>/dev/null || true
+echo "  the guest's own toggle recorded nothing of the host's: $(grep -c . <<<"$GUEST_HEARD") lines, none with the pig"
 
 echo "== 5. control: the unmodified game has no bwncr command =="
 ctl quit >/dev/null 2>&1 || true
@@ -233,4 +282,4 @@ mkdir -p "$SCRATCH2"
 rm -rf "$SCRATCH2" 2>/dev/null || true
 SCRATCH2=""
 
-echo "PASS: defaults, upstream rules, custom list, config file, listen feed, unmodded control"
+echo "PASS: defaults, upstream rules, custom list, config file, the client-local listen feed a guest cannot read, unmodded control"

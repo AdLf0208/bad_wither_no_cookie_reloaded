@@ -549,3 +549,152 @@ Skills: superpowers/using-superpowers, brainstorming, writing-plans, test-driven
 > `PlaySoundEvent`) and its sound may be set to nothing. The debug log is not carried (a mod has
 > no logger here). `src/runtime.rs` is byte-identical to 0.1.0. Still local-only until the
 > maintainer approves publishing (MIT, rank 0).
+
+## Review fixes (2026-11-18) — registry source review #1250
+
+Skills: superpowers/using-superpowers,systematic-debugging,test-driven-development,verification-before-completion; BeautifulRust/rust-best-practices
+
+File: `var/review-all/1250-bwncr.md`. Package **0.2.1**, `bwncr.hmod` 23,766 B, sha256
+`216ccb50e043f1ee354915c46777c52ed4ef75d0f7a7a56b0fcc7acaeda1217b`.
+
+1. **`src/support.rs:124`/`:345` public `/bwncr listen` and `/bwncr heard` toggled and read a
+   process-global feed filled by the client sound hook, so on an integrated LAN host a guest could
+   enable capture and read the host client's sound names.** The capture is now the **local
+   client's**: `/bwncr-listen` and `/bwncr-heard [n]` are declared in the client's own command
+   tree (`register_client_commands`) and answered by the client `command` hook, which prints with
+   `ClientHost::chat_line`; the server tree no longer offers them and `/bwncr status` no longer
+   reports the local switch. Pinned by `the_capture_commands_are_the_local_clients_own` (unit) and
+   by the in-game phase **4b**: a LAN guest's own toggle records only its own sounds, and the
+   host's `/bwncr-heard` shows a sound the guest never heard and never reads it. `cargo test`:
+   **22 passed**.
+
+**In-game leg.** `ports/tools/launcher-game.sh run bwncr` → `PASS` + `E2E EXIT:0`
+(`ports/_shared/evidence/bwncr-e2e/e2e-launcher.log`); the same command on the package-less
+Nightly fails at the first assertion (`…-control.log`, `EXIT:1`). The run's phase **4b** launches a
+second client on the same world over LAN: the guest's own `/bwncr-listen` records only its own
+sounds, the host's `/bwncr-heard` shows a sound the guest never heard, and the guest's feed never
+shows the host's.
+
+## Recut to 7ec3f5b (2026-12-15) — 0.2.2
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-review,rust-port
+
+Recut-only slice: frozen package **0.2.1, 23,766 B, sha256
+`216ccb50e043f1ee354915c46777c52ed4ef75d0f7a7a56b0fcc7acaeda1217b`** @ `0b14f8a`
+re-cut at Horizon **`7ec3f5b46c2cd06bff377e8080bffef3e7edff19`** + mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0` (unchanged). New package **0.2.2,
+23,764 B, sha256 `adfcda9d5b04160be1526a7dbb6d4b05e512da7918f72363edfa3a058bde8986`**,
+12 entries, rebuilt byte-identical x2 forwarded. Evidence:
+`ports/_shared/evidence/bwncr/repin-7ec3f5b/`. Slice report:
+`var/migration/slice-bwncr-recut7ec3f5b.md`. Registry untouched (main verified
+via GitLab API project 89912220: owners `["AdLf0208"]`, kind `native-mod`, only
+version 0.2.1 on main, so 0.2.2 was unused; this is an Update, not a first Add).
+
+### Repin audit verdicts (log written before any edit: `repin-audit.log`)
+
+Crosses two retired pins (`0b14f8a` -> `11cd443` not built -> `7ec3f5b`).
+Surface census: hooks 749->819->854, handles 1765->1930->2031, types
+1647->1834->1934, traits 215->231->244, functions 63->68->70; 0 removals.
+**All 164 `uses.json` entries present at `7ec3f5b` with identical hashes**
+(including enum-variant subentries). `sdk.json` at `7ec3f5b` lists
+`surface.source = "breaking"` (809 changes since `f1bb66f`), intersecting this
+port's uses only at `trait:ClientHost`, `trait:Host`, `trait:ServerHost`
+(hashes unchanged; additive prelude-method handles) and `type:Command`
+(hash unchanged; gained `denied` field at `11cd443`, set to `None` by
+`Command::new`/`Command::op` — the only two constructors this port calls,
+`src/support.rs:125,134,156`). Enumerated breaking subset touched: **none** —
+`entity_inside`, `living_breathe` [air,max], `server_list_ping` address v2,
+`Block.scaffolding_collision`/`attachment_direction`,
+`GeneralEntityCategory`, `SceneBlock.light`, `SpecialModelPart.item_transform`,
+`PoseOp` Rotate, Datapack List/Object: zero hits in `uses.json`. Hooks used
+(`play_sound`, `command`, `register_configs`, `config_loading`,
+`config_reloading`, `register_commands`, `run_mod_command`,
+`register_client_commands` + their `Hooks::` methods) are hash-identical at
+all three pins.
+
+**Verdict: runtime carry-over, zero glue adaptations.** `src/` untouched
+(`runtime.rs` byte-identical, verify-sdk-package `0b300267c285`). Manifest
+flips only: `horizon-mod.toml` version 0.2.1->0.2.2 and `[native] horizon`
+`0b14f8a...`->`7ec3f5b...`; `Cargo.toml` version 0.2.1->0.2.2; `README.md`
+pin hash; `tools/e2e.sh` SHARED default `horizon-11cd443`->`horizon-7ec3f5b`;
+stale `.horizon/sdk` (0b14f8a) deleted and re-fetched at 7ec3f5b. No behaviour
+change, no scope growth.
+
+### Coverage re-proven on new bytes (unchanged behaviour)
+
+Full existing scenario (`tools/e2e.sh`, legs stated in the gate log before
+running), launcher-built game `native-7ec3f5b-3775573b6c55` (bwncr 0.2.2,
+compiling 1 of 1 mod), **PASS + EXIT:0**:
+
+- defaults exact: `bwncr: silenceWither=on silenceTrader=on silenceDragon=on
+  silenceLightning=on custom=0 debug=off`;
+- all rule families exact: wither spawn/death (prefixed + upper-case),
+  llama ambient = silenceTrader, dragon death, thunder, cow ambient ALLOW;
+- custom list: `silenceUs += entity.cow.ambient (now 1)` ->
+  `SILENCE (silenceUs)` -> `allow` -> `(now 0)` -> ALLOW; config file
+  `bwncr-common.toml` carries `silenceWither = true`, `silenceUs = [""]`;
+- listen feed: `/bwncr-listen` on, `playsound cow.ambient`,
+  `/bwncr-heard 8` contains `minecraft:entity.cow.ambient`, off;
+- LAN guest isolation (4b): guest's own `/bwncr-listen` answered in its own
+  chat; host-only pig ambient recorded by host, guest heard-line contains no
+  pig (1 line, parsed);
+- control: unmodified game answers `/bwncr status` with parsed
+  `Unknown or incomplete command`, no `bwncr:` line.
+
+Counterfactuals FAIL + EXIT:1 as required: `NEGATIVE=1` (expects ALLOW for
+wither spawn, got SILENCE) and `SELFTEST=1` (wrong transcript rejected).
+Honest boundary unchanged from the migration notes: the audible half (sound
+actually not playing) is not directly observable in the headless harness; the
+decision (`/bwncr check`) and the feed are the proof, and `play_sound`
+setting `sound = None` is unit-tested (6 support tests). No screenshot (no
+rendered output in `--headless`); no visual claim made.
+
+### Ladder at 7ec3f5b (forwarded first; queue named)
+
+Slot status at start: local 5/5 running + 7 waiting, no orphan bwncr lease —
+compile steps forwarded (BUILD_LOCAL unset, bare PATH). Bare forwarded
+`cargo test` failed EXIT:101 (`.horizon/sdk` absent remotely, exact-step
+failure logged in `sdk-test.log`'s first attempt); the forwarded test then
+succeeded in one invocation that materialises the SDK via
+`cargo horizon-mod build` first: **22 passed** (`sdk-test.log`). Clippy
+forwarded 0 warnings, fmt forwarded clean (same seeding shape). Build x2
+forwarded byte-identical. `check` forwarded: `bwncr 0.2.2 (native-mod, format
+native-1/7ec3f5b.../e59da909..., for 26.3)`, 23764 B, sha as above, EXIT:0.
+`fits` forwarded full-hash: `7ec3f5b made for`, EXIT:0. Launcher: forwarded
+attempts logged (`launcher-forwarded.log` EXIT:127 relative-path, then
+`launcher-build-forwarded2.log` EXIT:7 remote Nightly not 7ec3f5b/no MC
+install); scoped-local with
+`HORIZON_LAUNCHER_OVERRIDE=ports/_shared/bin/launcher-pinbuilt-7ec3f5b/horizon-launcher`
+built `native-7ec3f5b-3775573b6c55` (`launcher-build.log`, override line
+present, EXIT:0). E2E legs local under slot lease (absolute GAME export +
+remote-Nightly gap above; queue saturated 5/5 at each choice).
+
+### Changelog (0.2.2)
+
+> Recut at Horizon `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` (launcher
+> 0.2.109); no behaviour change. All 164 surface entries this mod uses are
+> present unchanged at the new pin, and none of the enumerated breaking
+> changes (`entity_inside`, `living_breathe`, `server_list_ping`,
+> `Block.scaffolding_collision`, `SceneBlock.light`,
+> `SpecialModelPart.item_transform`, PoseOp, Datapack) touches this port, so
+> `src/` is byte-identical to 0.2.1: only the manifest pin, the version, and
+> the README pin line moved. The full in-game scenario (defaults, all five
+> sound rules, custom list + config rewrite, client-local listen feed with
+> LAN-guest isolation, unmodded control) re-proven on the new bytes, with
+> NEGATIVE and SELFTEST counterfactuals failing as required. Supersedes
+> 0.2.1 (ours on main; Update).
+
+## Next slice
+
+**Audible-half proof (Migration gap 2).** State an engine-level observable
+for "the sound did not play" before asserting it: extend `tools/e2e.sh` with
+a paired playsound leg — a silenced name (`entity.wither.spawn`) vs an
+allowed name (`entity.cow.ambient`) — asserting the parsed difference in
+`ctl state` sound counters (`sounds`/`heard`) between the two, first probing
+on the launcher-built game which field actually moves for an allowed sound
+(the feed recording alone does not prove silence, since the port records
+before silencing). If no state field distinguishes silenced from allowed,
+close as `blocked(<symbol>)` naming the missing observable instead of
+faking it. Counterfactual: `SELFTEST=1` inverts the expected counter and
+must FAIL EXIT:1. Fits the `logic` tier (client `play_sound` moment already
+carried); no new half needed.

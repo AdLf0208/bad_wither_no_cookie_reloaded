@@ -64,8 +64,9 @@ fn on(value: bool) -> &'static str {
     if value { "on" } else { "off" }
 }
 
-/// The `[general]` switches in one line, for `/bwncr status` and the e2e.
-fn summary(config: &Config, listen: bool) -> String {
+/// The `[general]` switches in one line, for `/bwncr status` and the e2e. The listen switch
+/// is not here: it is the local client's, not the server's (see [`client_command`]).
+fn summary(config: &Config) -> String {
     let custom = config
         .silence_us
         .iter()
@@ -73,13 +74,12 @@ fn summary(config: &Config, listen: bool) -> String {
         .count();
     format!(
         "silenceWither={} silenceTrader={} silenceDragon={} silenceLightning={} custom={custom} \
-         debug={} listen={}",
+         debug={}",
         on(config.silence_wither),
         on(config.silence_trader),
         on(config.silence_dragon),
         on(config.silence_lightning),
-        on(config.debug_mode),
-        on(listen)
+        on(config.debug_mode)
     )
 }
 
@@ -111,18 +111,16 @@ fn read(mod_id: &str, text: &str) {
     }
 }
 
-/// `/bwncr`'s usages in the server's command tree. Each has no argument kinds beyond the
-/// two that need them: a sound name contains `:`, so it is the greedy `text` kind, and a
-/// count is an `integer`.
+/// `/bwncr`'s usages in the server's command tree. The listen/heard pair is **not** here:
+/// it is this client's, so it lives in the client tree ([`declare_client_commands`]) and a
+/// guest cannot reach the host's capture. Each usage has no argument kinds beyond the one
+/// that needs it: a sound name contains `:`, so it is the greedy `text` kind.
 pub fn declare_commands(commands: &mut Vec<Command>) {
     for usage in [
         "bwncr",
         "bwncr status",
         "bwncr check",
         "bwncr check <sound:text>",
-        "bwncr listen",
-        "bwncr heard",
-        "bwncr heard <count:integer>",
     ] {
         commands.push(Command::new(usage));
     }
@@ -145,12 +143,35 @@ fn sound_argument(invocation: &CommandInvocation) -> Option<&str> {
     }
 }
 
-/// The optional `count` argument of `/bwncr heard`.
-fn count_argument(invocation: &CommandInvocation) -> Option<i32> {
-    match invocation.argument("count")? {
-        CommandArgumentValue::Integer(count) => Some(*count),
-        _ => None,
+/// The optional count word of `/bwncr-heard [n]`, read from the raw client line.
+fn heard_count(word: Option<&str>) -> i32 {
+    word.and_then(|word| word.parse().ok()).unwrap_or(8)
+}
+
+/// `/bwncr-listen` and `/bwncr-heard [n]` in **this client's** command tree. The `command` hook
+/// runs them here, so the capture switch and the feed never leave the process that heard the
+/// sounds: a LAN guest's client keeps its own, and the host's stays its own.
+pub fn declare_client_commands(commands: &mut Vec<Command>) {
+    for usage in ["bwncr-listen", "bwncr-heard", "bwncr-heard <count:integer>"] {
+        commands.push(Command::new(usage));
     }
+}
+
+/// A command the local player typed: `/bwncr-listen` toggles this client's capture,
+/// `/bwncr-heard [n]` prints what it heard. Anything else is left to the game and the server.
+pub fn client_command(
+    host: &mut dyn mod_api::ClientHost,
+    event: &mut mod_api::CommandEvent<'_>,
+) -> Flow {
+    let words: Vec<&str> = event.command.split_whitespace().collect();
+    let line = match words.as_slice() {
+        ["bwncr-listen"] => listen(),
+        ["bwncr-heard"] => heard(8),
+        ["bwncr-heard", count] => heard(heard_count(Some(count))),
+        _ => return Flow::Continue,
+    };
+    let _ = host.chat_line(Text::literal(line));
+    Flow::Cancel
 }
 
 /// One feedback line to the command's source, vanilla's silence and track-output rules
@@ -176,8 +197,6 @@ pub fn run_command(host: &mut dyn ServerHost, event: &mut RunModCommandEvent<'_>
         ["bwncr", "check"] => check(sound_argument(invocation).unwrap_or("")),
         ["bwncr", "silence"] => silence(host, sound_argument(invocation).unwrap_or("")),
         ["bwncr", "allow"] => allow(host, sound_argument(invocation).unwrap_or("")),
-        ["bwncr", "listen"] => listen(),
-        ["bwncr", "heard"] => heard(count_argument(invocation).unwrap_or(8)),
         ["bwncr", "reload"] => reload(host),
         _ => return Flow::Continue,
     };
@@ -186,14 +205,14 @@ pub fn run_command(host: &mut dyn ServerHost, event: &mut RunModCommandEvent<'_>
 }
 
 fn usage() -> String {
-    "bwncr: /bwncr status|check <sound>|listen|heard [n]|silence <sound>|allow <sound>|reload"
+    "bwncr: /bwncr status|check <sound>|silence <sound>|allow <sound>|reload; \
+     the local /bwncr-listen and /bwncr-heard [n]"
         .to_owned()
 }
 
 fn status() -> String {
     let config = config();
-    let listen = with_core(|core| core.listen);
-    format!("bwncr: {}", summary(&config, listen))
+    format!("bwncr: {}", summary(&config))
 }
 
 /// The policy's answer for one name, as `/bwncr check` prints it.
@@ -264,6 +283,9 @@ fn save(host: &mut dyn ServerHost, config: &Config) -> bool {
         .is_ok()
 }
 
+/// `/bwncr-listen`, a client command: toggles this client's capture of the sound names it
+/// hears. It lives in the client command tree, so a LAN guest cannot toggle the host's capture
+/// and the host cannot read a guest's.
 fn listen() -> String {
     let listen = with_core(|core| {
         core.listen = !core.listen;
@@ -313,8 +335,7 @@ fn reload(host: &mut dyn ServerHost) -> String {
             config()
         }
     };
-    let listen = with_core(|core| core.listen);
-    format!("bwncr: reloaded {}", summary(&config, listen))
+    format!("bwncr: reloaded {}", summary(&config))
 }
 
 /// The policy applied to one sound the client is about to play: the name to record when
@@ -357,6 +378,34 @@ mod tests {
     /// A sound as the client asks for it.
     fn sound(identifier: &str) -> SoundPlay {
         SoundPlay::at(identifier, SoundSource::Hostile, [0.0; 3])
+    }
+
+    #[test]
+    fn the_capture_commands_are_the_local_clients_own() {
+        // The server tree must not offer them: a LAN guest reaching the host's tree could
+        // otherwise switch on and read the host client's sounds.
+        let mut server = Vec::new();
+        declare_commands(&mut server);
+        assert!(
+            !server.iter().any(|command| command.usage == "bwncr listen"
+                || command.usage.starts_with("bwncr heard")),
+            "listen/heard are not server commands"
+        );
+        let mut client = Vec::new();
+        declare_client_commands(&mut client);
+        for usage in ["bwncr-listen", "bwncr-heard", "bwncr-heard <count:integer>"] {
+            assert!(
+                client.iter().any(|command| command.usage == usage),
+                "{usage} is a client command"
+            );
+        }
+        assert!(
+            client.iter().all(|command| command.level == 0),
+            "a client command has no operator level"
+        );
+        assert_eq!(heard_count(None), 8, "the default count");
+        assert_eq!(heard_count(Some("3")), 3);
+        assert_eq!(heard_count(Some("many")), 8, "a bad count falls back");
     }
 
     #[test]
