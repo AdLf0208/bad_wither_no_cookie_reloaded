@@ -12,9 +12,9 @@
 use std::sync::{Mutex, MutexGuard};
 
 use mod_api::{
-    Command, CommandArgumentValue, CommandInvocation, Config as ModConfig, ConfigKind,
-    ConfigLoadingEvent, ConfigPath, ConfigReloadingEvent, Flow, PlaySoundEvent,
-    RegisterConfigsEvent, RunModCommandEvent, ServerHost, Text,
+    ClientHost, Command, CommandArgumentValue, CommandInvocation, Config as ModConfig, ConfigKind,
+    ConfigLoadingEvent, ConfigPath, ConfigReloadingEvent, ConsoleLevel, Flow, PlaySoundEvent,
+    RegisterConfigsEvent, RunModCommandEvent, ServerHost, SettingSpec, Text,
 };
 
 use crate::runtime::{
@@ -24,6 +24,76 @@ use crate::runtime::{
 
 /// This mod's id: the resource namespace, the config owner and the command's root.
 pub const MOD_ID: &str = "bwncr";
+
+/// The Options > Mods toggle keys: upstream's ConfigurationScreen fields, snake-cased
+/// to the setting-key alphabet. `silenceUs` has no toggle counterpart — the settings
+/// kinds (toggle/choice/range/colour) hold no list — so the custom list stays
+/// command/file-only.
+const SETTING_SILENCE_WITHER: &str = "silence_wither";
+const SETTING_SILENCE_TRADER: &str = "silence_trader";
+const SETTING_SILENCE_DRAGON: &str = "silence_dragon";
+const SETTING_SILENCE_LIGHTNING: &str = "silence_lightning";
+const SETTING_DEBUG_MODE: &str = "debug_mode";
+
+/// What this client's Options > Mods page holds: `None` until a client tick reads a
+/// value, then the player's choice. The common config file stays the shared policy;
+/// the page only narrows it on this client.
+#[derive(Clone, Default)]
+struct GuiSwitches {
+    silence_wither: Option<bool>,
+    silence_trader: Option<bool>,
+    silence_dragon: Option<bool>,
+    silence_lightning: Option<bool>,
+    debug_mode: Option<bool>,
+}
+
+/// The switches the sound hook actually uses: each common switch ANDed with this
+/// client's GUI toggle when one has been read. Defaults match upstream's, so an
+/// untouched page changes nothing.
+fn effective(config: &Config, gui: &GuiSwitches) -> Config {
+    let and = |common: bool, toggle: Option<bool>| common && toggle.unwrap_or(true);
+    Config {
+        silence_wither: and(config.silence_wither, gui.silence_wither),
+        silence_trader: and(config.silence_trader, gui.silence_trader),
+        silence_dragon: and(config.silence_dragon, gui.silence_dragon),
+        silence_lightning: and(config.silence_lightning, gui.silence_lightning),
+        debug_mode: config.debug_mode && gui.debug_mode.unwrap_or(false),
+        ..config.clone()
+    }
+}
+
+/// Declares the five toggles on this mod's Options > Mods page, with upstream's own
+/// label translation keys (already in the carried lang files).
+pub fn declare_settings(register: &mut dyn mod_api::Registrar) {
+    for (key, label, default) in [
+        (SETTING_SILENCE_WITHER, "bwncr.config.silenceWither", true),
+        (SETTING_SILENCE_TRADER, "bwncr.config.silenceTrader", true),
+        (SETTING_SILENCE_DRAGON, "bwncr.config.silenceDragon", true),
+        (
+            SETTING_SILENCE_LIGHTNING,
+            "bwncr.config.silenceLightning",
+            true,
+        ),
+        (SETTING_DEBUG_MODE, "bwncr.config.debugMode", false),
+    ] {
+        register
+            .register_setting(SettingSpec::toggle(key, label, default))
+            .expect("the bwncr setting keys and labels are well-formed");
+    }
+}
+
+/// Reads this client's Options > Mods toggles into the cell. Client World-phase
+/// only (`setting_bool` is WorldOnly); `play_sound` itself has no host to ask.
+pub fn refresh_gui(host: &dyn ClientHost) {
+    let gui = GuiSwitches {
+        silence_wither: host.setting_bool(SETTING_SILENCE_WITHER),
+        silence_trader: host.setting_bool(SETTING_SILENCE_TRADER),
+        silence_dragon: host.setting_bool(SETTING_SILENCE_DRAGON),
+        silence_lightning: host.setting_bool(SETTING_SILENCE_LIGHTNING),
+        debug_mode: host.setting_bool(SETTING_DEBUG_MODE),
+    };
+    with_core(|core| core.gui = gui);
+}
 
 /// What the mod keeps for the whole process. On single player the window's client and the
 /// server thread are two sides of one process, so the sounds the client hears are the ones
@@ -37,7 +107,22 @@ struct Core {
     listen: bool,
     /// The sounds heard while listening.
     feed: Feed,
+    /// Names queued for the console log while `debugMode` is on: `play_sound` has no
+    /// host to log through, so the names wait for the next server tick's drain.
+    debug_pending: Vec<String>,
+    /// Names heard while listening, queued for a live chat line at the next client
+    /// tick: upstream prints each name as it arrives; `play_sound` has no host.
+    live_pending: Vec<String>,
+    /// This client's Options > Mods toggles, read at client ticks.
+    gui: GuiSwitches,
 }
+
+/// How many debug names may wait for the drain: a client with no server tick of its
+/// own (a LAN guest) never drains, so the queue keeps only the newest names.
+const DEBUG_QUEUE_CAP: usize = 256;
+
+/// How many live-listen names may wait for the next client tick's drain.
+const LIVE_QUEUE_CAP: usize = 256;
 
 static CORE: Mutex<Option<Core>> = Mutex::new(None);
 
@@ -364,9 +449,74 @@ fn apply(
 /// and replace it with nothing when the policy says so. The sound hook runs inside the
 /// sound engine with no game at hand, so the switches are read from the process-wide cell.
 pub fn about_to_play(event: &mut PlaySoundEvent<'_>) {
-    let (config, listen) = with_core(|core| (core.config.clone(), core.listen));
-    if let Some(name) = apply(&config, listen, event.starting, event) {
+    let (config, listen, gui) =
+        with_core(|core| (core.config.clone(), core.listen, core.gui.clone()));
+    let eff = effective(&config, &gui);
+    if let Some(name) = apply(&eff, listen, event.starting, event) {
+        queue_live(&name);
         with_core(|core| core.feed.push(name));
+    }
+    if eff.debug_mode && event.starting {
+        queue_debug(event.original.identifier.as_str());
+    }
+}
+
+/// Queues one intercepted name for the console log, dropping the oldest past the cap.
+fn queue_debug(name: &str) {
+    with_core(|core| {
+        if core.debug_pending.len() >= DEBUG_QUEUE_CAP {
+            core.debug_pending.remove(0);
+        }
+        core.debug_pending.push(name.to_owned());
+    });
+}
+
+/// The queued debug lines, cleared: [`drain_debug`] writes these to the server log.
+pub fn drain_debug_lines() -> Vec<String> {
+    with_core(|core| {
+        core.debug_pending
+            .drain(..)
+            .map(|name| format!("debug: {name}"))
+            .collect()
+    })
+}
+
+/// Writes every queued debug line to the server console and log (`[bwncr] ` prefixed
+/// by the host). A refusal drops the line; diagnostics never fail the game.
+pub fn drain_debug(host: &dyn ServerHost) {
+    for line in drain_debug_lines() {
+        let _ = host
+            .messages()
+            .console_log(MOD_ID, ConsoleLevel::Info, &line);
+    }
+}
+
+/// Queues one heard name for its live chat line, dropping the oldest past the cap.
+fn queue_live(name: &str) {
+    with_core(|core| {
+        if core.live_pending.len() >= LIVE_QUEUE_CAP {
+            core.live_pending.remove(0);
+        }
+        core.live_pending.push(name.to_owned());
+    });
+}
+
+/// The queued live-listen lines, cleared: [`drain_live`] prints these to chat.
+pub fn drain_live_lines() -> Vec<String> {
+    with_core(|core| {
+        core.live_pending
+            .drain(..)
+            .map(|name| format!("bwncr-listen: {name}"))
+            .collect()
+    })
+}
+
+/// Prints every queued live line to this client's chat, upstream's "what was
+/// that" feed (`SoundHandler` prints each name as it arrives). A refusal drops
+/// the line; the feed in the cell keeps the names either way.
+pub fn drain_live(host: &mut dyn ClientHost) {
+    for line in drain_live_lines() {
+        let _ = host.chat_line(Text::literal(line));
     }
 }
 
@@ -486,6 +636,119 @@ mod tests {
         };
         apply(&config, false, true, &mut event);
         assert_eq!(playing, Some(original));
+    }
+
+    #[test]
+    fn debug_mode_queues_names_for_the_console_log() {
+        // On: every intercepted name queues one console line, drained once. The GUI
+        // overlay must also be on (its registered default is off).
+        with_core(|core| {
+            core.config.debug_mode = true;
+            core.gui.debug_mode = Some(true);
+        });
+        let original = sound("minecraft:entity.cow.ambient");
+        let mut playing = Some(original.clone());
+        let mut event = PlaySoundEvent {
+            instance: 7,
+            starting: true,
+            original: &original,
+            sound: &mut playing,
+        };
+        about_to_play(&mut event);
+        assert_eq!(drain_debug_lines(), ["debug: minecraft:entity.cow.ambient"]);
+        assert!(
+            drain_debug_lines().is_empty(),
+            "the drain empties the queue"
+        );
+        // Off: nothing queues, silenced or not.
+        with_core(|core| core.config.debug_mode = false);
+        let original = sound("minecraft:entity.wither.spawn");
+        let mut playing = Some(original.clone());
+        let mut event = PlaySoundEvent {
+            instance: 8,
+            starting: true,
+            original: &original,
+            sound: &mut playing,
+        };
+        about_to_play(&mut event);
+        assert!(playing.is_none(), "the wither stays silenced");
+        assert!(
+            drain_debug_lines().is_empty(),
+            "debug off queues no console lines"
+        );
+    }
+
+    #[test]
+    fn listen_prints_names_live_without_a_heard_command() {
+        // On: the intercepted name queues one live chat line, drained once.
+        with_core(|core| core.listen = true);
+        let original = sound("minecraft:entity.cow.ambient");
+        let mut playing = Some(original.clone());
+        let mut event = PlaySoundEvent {
+            instance: 21,
+            starting: true,
+            original: &original,
+            sound: &mut playing,
+        };
+        about_to_play(&mut event);
+        assert_eq!(
+            drain_live_lines(),
+            ["bwncr-listen: minecraft:entity.cow.ambient"]
+        );
+        assert!(drain_live_lines().is_empty(), "the drain empties the queue");
+        // Off: nothing prints live, silenced or not.
+        with_core(|core| core.listen = false);
+        let original = sound("minecraft:entity.pig.ambient");
+        let mut playing = Some(original.clone());
+        let mut event = PlaySoundEvent {
+            instance: 22,
+            starting: true,
+            original: &original,
+            sound: &mut playing,
+        };
+        about_to_play(&mut event);
+        assert!(
+            drain_live_lines().is_empty(),
+            "listen off queues no live lines"
+        );
+    }
+
+    #[test]
+    fn the_gui_overlay_ands_with_the_common_switches() {
+        let common = Config::default();
+        // No GUI reading yet (None): the common switches stand exactly.
+        assert_eq!(effective(&common, &GuiSwitches::default()), common);
+        // GUI off silences nothing on this client, whatever the common file says.
+        let gui = GuiSwitches {
+            silence_wither: Some(false),
+            ..GuiSwitches::default()
+        };
+        let eff = effective(&common, &gui);
+        assert!(!eff.silence_wither);
+        assert!(
+            eff.silence_trader,
+            "untouched switches keep the common value"
+        );
+        // Common off stays off even with the GUI on: the overlay only narrows.
+        let common_off = Config {
+            silence_wither: false,
+            ..Config::default()
+        };
+        let gui_on = GuiSwitches {
+            silence_wither: Some(true),
+            ..GuiSwitches::default()
+        };
+        assert!(!effective(&common_off, &gui_on).silence_wither);
+        // debugMode follows the same AND.
+        let with_debug = Config {
+            debug_mode: true,
+            ..Config::default()
+        };
+        let gui_debug_off = GuiSwitches {
+            debug_mode: Some(false),
+            ..GuiSwitches::default()
+        };
+        assert!(!effective(&with_debug, &gui_debug_off).debug_mode);
     }
 
     #[test]
