@@ -698,3 +698,619 @@ close as `blocked(<symbol>)` naming the missing observable instead of
 faking it. Counterfactual: `SELFTEST=1` inverts the expected counter and
 must FAIL EXIT:1. Fits the `logic` tier (client `play_sound` moment already
 carried); no new half needed.
+
+## Audible-half probe (2026-12-15) — blocked(no-post-hook-sound-counter)
+
+Skills: superpowers/using-superpowers,verification-before-completion; BeautifulRust/rust-best-practices
+
+Evidence-only slice on the published 0.2.2 bytes (23,764 B, sha256
+`adfcda9d5b04160be1526a7dbb6d4b05e512da7918f72363edfa3a058bde8986`,
+re-measured unchanged at start and end). **No bump**: 0.2.2 is already
+published (#2227) and an evidence-only proof is not a version. No code or
+harness change. Evidence:
+`ports/_shared/evidence/bwncr/audiblehalf-7ec3f5b/` (`probe.log`,
+`probe-run.log`, e2e logs). Slice report:
+`var/migration/slice-bwncr-audiblehalf.md`.
+
+Migration gap 2 asked for an engine-level observable proving a silenced
+sound does not play. The probe gated every sound field first (pin
+`7ec3f5b46c2cd06bff377e8080bffef3e7edff19`):
+
+| Field | Source | Allowed cow.ambient | Silenced wither.spawn | Distinguishes? |
+|---|---|---|---|---|
+| `ctl state` any sound field | `state_value()` agent/mod.rs:553 | absent | absent | no (absent) |
+| `ctl status .heard[id]` | `Audio::record_heard` audio.rs:2561 | null→1 | null→1 | **no** (pre-hook) |
+| `ctl status .sounds.playing/instances/events/channels/handles/ticking/queued/used` | `SoundEngine::census` sound_engine.rs:1278 | all 0/[] at +2t and +22t | all 0/[] at +2t and +22t | no (never moves) |
+| `ctl status .sounds.decoded/decoded_mib` | backend cache audio.rs:3019 | 0 | 0 | no |
+| `ctl status .stopped_sounds` | `stop_sounds` audio.rs:3046 | {} | {} | no |
+| `ctl status .music` | control.rs:1906 | null | null | no |
+| port feed `/bwncr-heard` | `support::about_to_play` | records | records | no (by construction) |
+
+Ordering, from pin source: `record_heard` (audio.rs:2561) runs at audio
+entry, **before** `SoundEngine::play_inner` checks `play_sound_allowed`
+(sound_engine.rs:1558; hooks.rs:176 dispatches `play_sound`, `None` →
+`NotStarted`). So `.heard` increments for silenced sounds exactly as for
+allowed ones — confirmed empirically (+1 each). And in the `--headless`
+harness route the engine never starts instances at all (`!loaded` →
+`NotStarted`; `decoded` stays 0 even for allowed and world-ambient
+sounds), so the transient `.sounds.*` census cannot move for either.
+Two `--offscreen` probe attempts failed at launch (game exit 2, logged in
+`probe-offscreen-run*.log`) and yielded no data; the port's harness route
+is `--headless`.
+
+**Verdict: `blocked(no-post-hook-sound-counter)`.** The missing observable
+is a cumulative count of engine-started sounds (post-`play_sound_allowed`).
+Until the pin exposes one (e.g. a cumulative started counter in
+`ctl status`, or `.sounds` census counting starts), no parsed-state
+assertion can distinguish silenced from allowed without faking it. The
+unit-tested `sound = None` line remains the proof boundary, as recorded
+since the migration. This closes gap 2 as blocked, dated 2026-12-15 — not
+proven, and not silently dropped.
+
+L1 re-run on the same bytes, same session: full `tools/e2e.sh` PASS +
+EXIT:0 (defaults, five families, custom list + config, listen feed, LAN
+guest isolation, unmodded control with parsed `Unknown or incomplete
+command`); `NEGATIVE=1` FAIL EXIT:1; `SELFTEST=1` FAIL EXIT:1. Forwarded
+`check`/`fits` on final bytes EXIT:0 (identical sha). Ladder evidence from
+the recut slice (unit 22, clippy, fmt, build ×2) stands on byte-identical
+bytes and was not re-run.
+
+## debugMode console log (2026-12-16) — 0.2.3
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,verification-before-completion; BeautifulRust/rust-best-practices
+
+Gate (evidence `ports/_shared/evidence/bwncr/topup-7ec3f5b/`): the tail
+Next-slice row above is pin-triggered ("re-probe at the next pin"), and the
+campaign pin is still `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` — the exact
+pin the audible-half probe measured. Short re-gate at this pin: `record_heard`
+(audio.rs:2561) still runs before `play_sound_allowed` (sound_engine.rs:1558,
+hooks.rs:180), `SoundEngine::census` (sound_engine.rs:1278) still exposes only
+live channels/instances/handles plus the in-use pool counts (`used`, decremented
+on stop — not a cumulative started counter), and `ctl status` still builds from
+that census (control.rs:1907). Verdict unchanged:
+`blocked(no-post-hook-sound-counter)`, so the fallback family ran.
+
+`debugMode` (Migration gap 3) is **carried at this pin**: `Messages::console_log`
+(surface `method:Messages::console_log`, absent at `0b14f8a`, present from
+`11cd443`) writes a `[bwncr] `-prefixed line to the server console and log. It is
+ServerHost-only and World-phase-gated, and `play_sound` runs hostless inside the
+sound engine, so the names queue in the process cell (cap 256, newest kept) and
+drain one `Info` line per name — `debug: <identifier>` — at `ServerTickEnd`
+(`support::drain_debug`, the wstweaks shape). Deviations: lines land at the next
+server tick end, not live; a LAN guest client's queue never drains (its process
+runs no authoritative tick), same boundary as the heard feed's server read.
+
+Licence MIT rank 0 (`licence-gate` exit 0; `dispatch-gate` exit 0 with "OURS on
+main: publish an Update"; `precheck` exit 3 = already-ported continuation).
+Manifest already named `7ec3f5b…` at version `0.2.2`, so no recut: bump is
+product-only, `0.2.2 -> 0.2.3` (unused: GitLab main `mods/bwncr.toml` heads at
+`0.2.1`; no open MR for bwncr). `runtime.rs` byte-identical; the queue lives in
+`support.rs` glue. TDD: the new queue test failed first (compile error
+`drain_debug_lines` not found, `unit-red.log` EXIT:101), then **23 passed**
+(baseline 22 + 1). Package `0.2.3`, 25,105 B, sha256
+`9e3142de954f223ff508ca382a650eddb5e605192e6fd211556bf8cd68321a07`, built ×2
+byte-identical locally, `check` EXIT:0. Coverage: `debugMode` noise-logging
+family moves `blocked(no-mod-logger)` → `tested` (e2e phase 4c: no `[bwncr]
+debug:` line while off; after `debugMode=true` + reload, the server log carries
+`[bwncr] debug: minecraft:entity.cow.ambient` and
+`[bwncr] debug: minecraft:entity.wither.spawn`).
+
+Hosted proof (Tier G, route `ROUTE_DECISION backend=github kind=full` —
+Circle token invalid/suspended, quoted at dispatch): `gh-slice.sh` run
+`49702833508` on `AdLf0208/bad_wither_no_cookie_reloaded@eb4ae00`
+(branch `test/github-actions-bwncr`, push-triggered; `dispatch` itself was
+refused by GitHub's secondary rate limit, sparse `gh run list` checks 403,
+run resolved from the actions page and watched via `watch-bg`/`await`)
+completed **success**: fmt EXIT:0, clippy EXIT:0, unit **23 passed**,
+package build EXIT:0, e2e `PASS: defaults, upstream rules, custom list,
+config file, debug log lines, the client-local listen feed a guest cannot
+read, unmodded control` + `EXIT:0` (phase 4c lines quoted in
+`hosted-summary.log`), inverted SELFTEST `FAIL … missing 'bwncr: this line
+is not in the chat'` + `EXIT:1`. No `e2e-shots` artifact (headless harness,
+no frames; no visual claim). Logs mirrored to
+`ports/_shared/evidence/github-actions-probes/bwncr/run-49702833508/`;
+`check-slice.py bwncr --strict` and `check-e2e-logs.py bwncr --strict`
+(15 logs ok) both exit 0.
+
+### Changelog (0.2.3)
+
+> debugMode is carried: with debugMode on, every intercepted sound name is
+> written to the server log as a [bwncr] debug line, drained at the next server
+> tick end through Messages console_log (present at this pin, absent at the
+> 0.2.0 pin). No behaviour change to the silencing rules, commands or config
+> keys; runtime.rs is byte-identical. Supersedes 0.2.2 (ours; Update).
+
+## Config GUI — Options > Mods toggles (2026-12-16) — 0.2.4
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,verification-before-completion; BeautifulRust/rust-best-practices
+
+Gate (evidence `ports/_shared/evidence/bwncr/configgui-7ec3f5b/`): pin unchanged
+at `7ec3f5b46c2cd06bff377e8080bffef3e7edff19`, so the sound-counter row stands
+as `blocked(no-post-hook-sound-counter)` (short re-quote). Upstream GUI
+semantics re-derived from the jar: `BadwitherNoCookieNeoForge` registers
+NeoForge's generic `IConfigScreenFactory`/`ConfigurationScreen` over the
+`BWNCR_Config` spec (fields silenceWither/silenceTrader/silenceDragon/
+silenceLightning/debugMode booleans + silenceUs list). Pin registrar grep-first:
+`Registrar::register_setting` + `SettingSpec` (Options > Mods page, the
+ModConfigSpec counterpart) exists at this pin; kinds are toggle/choice/range/
+colour only — **no list kind**, so `silenceUs` in the GUI is
+`blocked(no-list-setting-kind)` precise, the rest is expressible.
+
+Landed: `Hooks::register` declares five toggles with upstream's own label keys
+(`bwncr.config.silenceWither` etc., already in the carried lang files). Values
+are this client's; the common config file stays the shared policy and the page
+only narrows it: `effective()` ANDs each common switch with its GUI toggle
+(defaults true×4 / debug false = upstream defaults, so an untouched page —
+and `None` before the first client tick — changes nothing). Refresh runs at
+client `level_tick_post` (`setting_bool` is ClientHost WorldOnly; `play_sound`
+has no host). TDD: overlay test red first (compile EXIT:101), then **24 passed**
+(baseline 23 + 1); the 0.2.3 debug-queue test now also sets the GUI overlay on.
+Licence MIT rank 0 (licence-gate 0, dispatch-gate 0 "OURS on main — Update",
+precheck 3 continuation). Merge state at gate: GitHub `horizon-mods` PR #2474
+"Update bwncr 0.2.3" OPEN (`submit/bwncr-0.2.3`); GitLab main still heads at
+0.2.1, no open GitLab MR. Bump `0.2.3 -> 0.2.4` (unused on both; appends to
+#2474 at publish, orchestrator's step). Package **0.2.4, 27,165 B, sha256
+`0c1d1f3b65ac631facf3e194e567e80648b625de676ad148cb5d03982a11b55f`**, built ×2
+byte-identical, `check` EXIT:0, `verify-sdk-package` EXIT:0.
+
+Hosted proof (`ROUTE_DECISION backend=github kind=full`, Circle token
+invalid/suspended): run `49722153133` on `AdLf0208/bad_wither_no_cookie_reloaded`
+@ `6482277` completed **success** — fmt/clippy EXIT:0, unit **24 passed**,
+package-build EXIT:0, e2e PASS + `EXIT:0`, inverted SELFTEST FAIL + `EXIT:1`.
+Four earlier runs are kept in evidence: two hung on tick-based `ctl wait` /
+frame-waiting `ctl ui` behind the paused options screen in `--headless`
+(ui_control.rs: `ui`/`click-button` wait for drawn frames; headless draws
+none), one failed fast on the mods-list selection, one persisted every toggle
+but failed to exit the page. The harness now launches `--offscreen` (frames
+draw), bounds every GUI ctl call with `timeout`, selects bwncr via the search
+field (lone match auto-selects), and exits via a bounded Done/Back/Esc loop.
+Phase 4c readbacks exact: `debug_mode=true` persisted, `silence_wither=false`
+then `true` again (`.horizon-mod-data/bwncr/<key>` files), page screenshot
+read-opened and matched against the parsed ui dump (Mod Settings page, five
+toggles at defaults, sha256 `c1a4e506…17dd` recorded in `vision.log`, PNG
+deleted locally per protocol). Phase 4d debug legs green in the same run.
+`check-slice --strict`, `check-e2e-logs --strict` (17 logs) and
+`check-skills --notes --strict` all exit 0. Coverage: config-GUI family moves
+`not ported` → `tested` for the five booleans (phase 4c); `silenceUs` GUI
+editing stays `blocked(no-list-setting-kind)` (command/file path tested since
+0.1.0).
+
+### Changelog (0.2.4)
+
+> The config screen is carried as an Options > Mods page: five toggles
+> (Silence Wither, Silence Trader, Silence Dragon, Silence Lightning, Debug
+> Mode) with upstream defaults and labels. This client's toggles narrow the
+> common config switches for sounds played here; the file and /bwncr commands
+> stay the shared policy, and the custom list remains file/command-only (no
+> list setting kind at this pin). No change to the rules or runtime.rs.
+> Supersedes 0.2.3 (ours; Update, appends to the open 0.2.3 request).
+
+## Live listen printing (2026-12-16) — 0.2.5
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,verification-before-completion; BeautifulRust/rust-best-practices
+
+Gate (evidence `ports/_shared/evidence/bwncr/listen-7ec3f5b/`): pin unchanged,
+sound-counter row stands `blocked(no-post-hook-sound-counter)` short-quoted.
+Upstream semantics (FINDINGS §3): `/bwncr listen` toggles a client mode
+printing each heard name to chat as it arrives
+(`SoundHandler.java:61-67`). Pin grep-first: `ClientHost::chat_line` is
+WorldOnly (host/network.rs) — the client `level_tick_post` drain point already
+used for the GUI refresh is in phase, so the family is expressible; no blocked
+symbol. Merge state at gate: GitHub PR #2474 (0.2.3) MERGED, PR #2500 (0.2.4)
+OPEN, GitHub main heads 0.2.3 → bump `0.2.4 -> 0.2.5` unused (append to #2500
+at publish, orchestrator's step). Licence MIT rank 0 (licence-gate 0,
+dispatch-gate 0, precheck 3).
+
+Landed: while listening, `play_sound` also queues the name (cap 256); the
+client tick drain prints `bwncr-listen: <identifier>` per name via `chat_line`,
+one tick behind the sound at most. The feed/`/bwncr-heard` behaviour is
+unchanged. TDD: live-print test red first (EXIT:101), then **25 passed**
+(baseline 24 + 1). Package **0.2.5, 27,578 B, sha256
+`aed9faaf8684e1e54f7f43689756385c68dd19c1e1d003e967dfd6188d25f636`**, built ×2
+byte-identical, `check` EXIT:0, `verify-sdk-package` EXIT:0, runtime.rs
+byte-identical.
+
+Hosted proof (`ROUTE_DECISION backend=github kind=full`): run `49723754652`
+@ `ff7e650` completed **success** first try — fmt/clippy EXIT:0, unit **25**,
+package-build EXIT:0, e2e PASS + `EXIT:0`: phase 4 now asserts
+`bwncr-listen: minecraft:entity.cow.ambient` in chat **before** any
+`/bwncr-heard` runs, and no live pig line after listen off (differential);
+Options > Mods phase 4c and debug phase 4d legs green in the same run;
+inverted SELFTEST FAIL + `EXIT:1`. Settings-page screenshot read-opened and
+matched to the parsed ui dump (sha256 `9fe55464…bdf86` in `vision.log`, PNG
+deleted per protocol). Coverage: listen family moves `tested (feed only)` →
+`tested (live print + feed)`, phase 4.
+
+### Changelog (0.2.5)
+
+> /bwncr-listen now prints each heard sound name to chat as it arrives
+> (bwncr-listen: name lines drained at the next client tick), like upstream;
+> /bwncr-heard still lists the recent names. No change to rules or runtime.
+> Supersedes 0.2.4 (ours; Update).
+
+## Pin-trigger re-probe (2026-12-16) — both symbols absent, audit-close
+
+Skills: superpowers/using-superpowers,verification-before-completion; BeautifulRust/rust-best-practices
+
+Evidence-only slice on the 0.2.5 bytes (27,578 B, sha256
+`aed9faaf8684e1e54f7f43689756385c68dd19c1e1d003e967dfd6188d25f636`,
+re-measured unchanged at start and end). **No bump, no code or harness
+change.** Evidence: `ports/_shared/evidence/bwncr/reprobe-7ec3f5b/`
+(gate, merge-state, grep-counter, grep-settingkind logs). Report:
+`var/migration/slice-bwncr-reprobe.md`.
+
+Gate: manifest pin re-measured `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` —
+the pin has not moved since the 0.2.5 slice, so both trigger rows were
+re-gated short with fresh greps instead of re-derived:
+
+1. `blocked(no-post-hook-sound-counter)` stands. `SoundEngine::census`
+   (pin sound_engine.rs:1278) still exposes only live state — events/
+   instances/playing/handles/ticking/queued plus `used`, the in-use pool
+   counts incremented at channel start (1616/1624) and decremented on stop
+   (1439/1733), not a cumulative started total. `Audio::census`
+   (audio.rs:3019) adds only channels/decoded. `ctl status` (control.rs:1907,
+   1958-1959) still builds `sounds` from that census and `heard` from the
+   pre-hook `record_heard` map (audio.rs:2561, before
+   `play_sound_allowed` at sound_engine.rs:1558). A pin-wide search for
+   started/cumulative sound counters in horizon-client-render + horizon-client
+   returns nothing. No invented counter.
+2. `blocked(no-list-setting-kind)` stands. `SettingKind`
+   (horizon-mod-vocab/content/mod_settings.rs:12-41, identical in the SDK
+   tree and the pin checkout) is still Toggle/Choice/Range/Color only;
+   `SettingValue` (47-56) mirrors it; `SettingSpec` builders are
+   toggle/choice/range/color (153/158/169/187) — no text or list kind for a
+   `silenceUs` editor. The command/file path remains the tested surface.
+
+Licence MIT rank 0 (licence-gate 0, dispatch-gate 0). Merge state: GitHub PR
+#2474 (0.2.3) MERGED, PR #2500 now titled "Update bwncr 0.2.5" OPEN,
+GitHub main heads 0.2.3 — registry untouched by this slice.
+
+Standing legs on the unchanged bytes: hosted run `49723754652` (0.2.5,
+conclusion success — fmt/clippy EXIT:0, unit 25 passed, package-build
+EXIT:0, e2e PASS + `EXIT:0` incl. live-listen/Options/debug phases,
+inverted SELFTEST `EXIT:1`) stands as the current-bytes proof and was not
+re-run. Local gates on final bytes: `check-slice --strict`,
+`check-e2e-logs --strict`, `check-skills --notes --strict` and
+`verify-sdk-package` all exit 0 (see cleanup.log). The old Gaps level-event
+naming line is superseded by `play_sound`'s resolved identifiers (recorded
+at the migration); no user-facing gap remains there.
+
+**Queue exhausted at pin `7ec3f5b`.** Every jar family is now either tested
+in game or closed `blocked(<symbol>)` above (sound counter, list setting
+kind) or documented-impossible (wither-griefing premise, FINDINGS §5).
+
+## Next slice
+
+**Re-probe at the next pin for both blocked symbols** (gap lines:
+`blocked(no-post-hook-sound-counter)` and `blocked(no-list-setting-kind)`
+above). Before other work at a new pin: (1) grep `SoundEngine::census` /
+`ctl status` builder for a cumulative started-sound field — assertion if
+present: silenced `entity.wither.spawn` counter unchanged exact vs allowed
+`entity.cow.ambient` counter +1 exact, `SELFTEST=1` inverting FAIL EXIT:1
+naming observed counters; (2) grep `SettingKind` for a text/list variant —
+assertion if present: Options > Mods shows a silenceUs editor, setting a
+name there persists and `/bwncr check` silences it exact. If the next pin
+moves neither symbol, close both short again. Fits `logic` tier; no new
+half needed.
+
+## Top-up queue re-gate (2026-12-16) — both symbols absent at pin and tip, audit-close
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
+Gate (evidence `ports/_shared/evidence/bwncr/topupqueue-7ec3f5b/`): the tail
+`## Next slice` row (notes.md:982-994) is pin-triggered for both blocked symbols,
+so it was re-gated short. Licence MIT rank 0: `licence-gate` exit 0
+(`bwncr: MIT  status=ported -> dispatchable`), `dispatch-gate` exit 0 (actual
+output `OURS on main (status=ported): publish an Update, never an Add`),
+`precheck` exit 3 (already-ported continuation). Manifest re-measured
+`0.2.5` at `7ec3f5b46c2cd06bff377e8080bffef3e7edff19`; delivered
+`bwncr.hmod` 27,578 B sha256
+`aed9faaf8684e1e54f7f43689756385c68dd19c1e1d003e967dfd6188d25f636`.
+Merge state checked before any action: PR #2500 "Update bwncr 0.2.5" MERGED
+2026-12-16T05:30:44Z (#2474 and #2227 also merged), registry `mods/bwncr.toml`
+on main heads `0.2.5` (owners `["AdLf0208"]`, kind `native-mod`), no open PR;
+next version `0.2.6` unused. Author repo
+`AdLf0208/bad_wither_no_cookie_reloaded` main `d98ba2b…` (tag `bwncr-0.2.5`),
+`test/github-actions-bwncr` `dbe8fc4…` carrying `.circleci/config.yml` +
+`.github/workflows/test-pipeline.yml` + README/RECEIPT/notes (no file named
+CONTENT exists; the registry entry is the content listing). GitHub API was
+403 rate-limited during the read; git protocol answered instead and the core
+merge state had been read first.
+
+**Probe at the campaign pin (`7ec3f5b`), fresh greps:** (1)
+`SoundEngine::census` (sound_engine.rs:1278) still exposes only
+events/instances/playing/handles/ticking/queued/`used` (in-use pool counts,
+decremented on stop) — no cumulative started-sound counter; `Audio::census`
+(audio.rs:3019) adds only channels/decoded; `record_heard` (audio.rs:2561) still
+runs at audio entry, before `play_sound_allowed` (sound_engine.rs:1558,
+hooks.rs:180). (2) `SettingKind` (SDK mod_settings.rs:12-41) is still
+Toggle/Choice/Range/Color; `SettingValue` mirrors it; builders are
+toggle/choice/range/color (153/158/169/187) — no text or list kind.
+
+**Advisory tip probe, NOT a repin** (`ports/tools/check-pin-updates.py`: 1221
+commits ahead; sparse clone of `4e51d283a1e00a90c6ae05139a090739ef3a5520`,
+2026-12-16 18:54): the same two absences hold at the tip — `census`
+(sound_engine.rs:1285) has the identical field set, `record_heard`
+(audio.rs:3302) still precedes `play_sound_allowed` (hooks.rs:180, called at
+sound_engine.rs:1590), and `SettingKind` is still Toggle/Choice/Range/Color
+with the same four builders. So a repin today would unblock neither row.
+
+Verdict: both rows stay `blocked(no-post-hook-sound-counter)` and
+`blocked(no-list-setting-kind)`. **No product change → no bump** (0.2.5 keeps
+its bytes) and **no new hosted dispatch**: the standing hosted proof on these
+unchanged bytes is run `49723754652` (`ROUTE_DECISION backend=github kind=full`,
+`verdict.txt` `EXIT:0` + inverted SELFTEST `EXIT:1`, PASS line naming the
+Options > Mods toggles, live listen prints, debug log lines, the client-local
+listen feed and the unmodded control). A dry-run route today prints
+`ROUTE_BACKEND=github`, `ROUTE_KIND=full`, `ROUTE_RATIONALE=github primary
+(pipeline order: 1 GitHub Actions, 2 Cloudflare Builds, 3 CircleCI; GH core
+80%)`. `verify-sdk-package` 1/1 exit 0; its tests row reads the canonical
+`sdk-test.log` (22 passed), which predates the 0.2.4/0.2.5 test additions (the
+source has 25 = 15 runtime + 10 support, and the hosted 0.2.5 unit leg passed
+25) — recorded, not silently changed, since regenerating it is a product
+slice's hosted step, not an audit-close's.
+
+Visual: headless (evidence-only audit-close: no e2e leg runs in this slice, so no renderer output exists to capture; the standing 0.2.5 hosted proof already covered the Options > Mods page and its PNG was deleted), no frames, no visual claim
+
+CI: backend=github (ROUTE_DECISION backend=github kind=full; dry-run route at gate: GH primary, GH core 80%; no new run dispatched on the unchanged 0.2.5 bytes — standing hosted run 49723754652 is the current-bytes proof); single backend: no other backend tried
+
+## Next slice
+
+**Hold both rows at the pin trigger; nothing is workable at `7ec3f5b`.** Gap
+lines: `blocked(no-post-hook-sound-counter)` and
+`blocked(no-list-setting-kind)`. The advisory tip probe
+(`4e51d283a1e0…`) found neither symbol moved either, so re-probe only when a
+new pin is adopted. If a cumulative started-sound counter appears: paired
+leg, silenced `entity.wither.spawn` counter unchanged exact vs allowed
+`entity.cow.ambient` counter +1 exact through `ctl status`, with
+`SELFTEST=1` inverting to FAIL `EXIT:1` naming the observed counters. If a
+text/list `SettingKind` appears: Options > Mods shows a `silenceUs` editor,
+a name set there persists and `/bwncr check` silences it exact. Fits
+`logic` tier; no new half needed.
+
+## Top-up re-gate (2026-12-19) — both symbols absent, audit-close
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
+Gate (evidence `ports/_shared/evidence/bwncr/topup-2026-12-19/`): the tail
+`## Next slice` row is pin-triggered for both blocked symbols and the campaign
+pin is still `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` (manifest re-measured),
+so both rows were re-gated short with fresh greps.
+
+- Licence MIT rank 0: `licence-gate` exit 0 (`bwncr: MIT  status=ported ->
+  dispatchable`), `dispatch-gate` exit 0 (`OURS on main (status=ported):
+  publish an Update, never an Add`), `precheck` exit 3 (already ported -
+  continuation).
+- Merge state checked before any action: `horizon-rust/horizon-mods` main
+  `mods/bwncr.toml` blob `b70a43ca…` heads `0.2.5` (sha256 `aed9faaf…`,
+  owners `["AdLf0208"]`, kind `native-mod`), and no open PR carries the id
+  (`gh pr list --search bwncr` -> `[]`). `0.2.6` is unused and not used
+  (evidence-only).
+- Delivered `bwncr.hmod` 27,578 B sha256
+  `aed9faaf8684e1e54f7f43689756385c68dd19c1e1d003e967dfd6188d25f636`;
+  manifest and `Cargo.toml` 0.2.5.
+- Carried jar census re-derived: `bwncr-neoforge-1.21.1-3.20.4.jar` 28,573 B
+  sha256 `5ad29f32…`, 25 files, 9 classes, 3 lang files (1,200/1,303/1,249 B).
+
+| gap row | fresh measurement at `7ec3f5b` | verdict |
+|---|---|---|
+| `blocked(no-post-hook-sound-counter)` | `SoundEngine::census` (sound_engine.rs:1278-1298) still exposes only events/instances/playing/handles/ticking/queued/`used`; `Audio::census` (audio.rs:3019) adds channels/decoded; `ctl status` (control.rs:1907, 1958-1959) builds `sounds` from that census and `heard` from `record_heard` (audio.rs:2561), which still runs before `play_sound_allowed` (sound_engine.rs:1558 -> sound_engine/hooks.rs:180); a started/cumulative counter search finds nothing | still `blocked(no-post-hook-sound-counter)` |
+| `blocked(no-list-setting-kind)` | `SettingKind` (mod_settings.rs:12-41) is Toggle/Choice/Range/Color; `SettingValue` (47-56) mirrors it; builders toggle/choice/range/color (153/158/169/187); no text or list kind; the port's `.horizon/sdk` copy is identical | still `blocked(no-list-setting-kind)` |
+
+No surface landed, so there is no new unit test, no red product run and no
+in-game assertion to add: the two conditional legs the brief reserves (paired
+sound counter; `silenceUs` editor) have no symbol to bind to. Coverage is
+unchanged.
+
+### Hosted proof (Tier G)
+
+- First run `50419368339` (`ROUTE_DECISION backend=groundbox kind=full
+  runner_label=groundbox-2vcpu-ubuntu-2404`): ladder success (fmt/clippy/unit
+  25 passed/package x2 identical/check/fits all `EXIT:0`), e2e default `PASS` +
+  `EXIT:0`, inverted SELFTEST `FAIL …` + `EXIT:1` — but the e2e job was red
+  because the harness's selftest FAIL line lacked the `(selftest, must fail)`
+  marker the workflow reads, so it retried three times and gave up.
+  **Harness-only fix** (`tools/` is not packed in the package): the marker
+  appended to the selftest assertion's reason; `bash -n` clean; the SELFTEST
+  branch re-checked without a game (`FAIL: selftest (selftest, must fail):
+  missing 'bwncr: this line is not in the chat'` + `EXIT:1`).
+- Green run `50421511648` (`ROUTE_DECISION backend=github kind=full
+  runner_label=ubuntu-24.04`): ladder success — fmt `EXIT:0`, clippy `EXIT:0`
+  (0 warnings), unit `25 passed; 0 failed`, package `BUILD_CMP=identical`
+  (`aed9faaf…` both builds), `CHECK_EXIT=0`, `FITS_EXIT=0`; e2e default
+  `PASS: defaults, upstream rules, custom list, config file, Options > Mods
+  toggles, live listen prints, debug log lines, the client-local listen feed a
+  guest cannot read, unmodded control` + `EXIT:0`; inverted SELFTEST
+  `FAIL: selftest (selftest, must fail): missing 'bwncr: this line is not in
+  the chat'` + `EXIT:1`.
+- `gh-slice.sh mirror` redeployed the same 27,578 B `aed9faaf…` package
+  (`PACKAGE_DEPLOYED`). The frame was exported as `e2e-shots-50421511648`; the
+  mirror's download failed silently, so it was fetched by hand, read-open
+  against the parsed ui dump (Options > Mods page: five toggles at defaults,
+  Done; match), and deleted. Mirror logs:
+  `ports/_shared/evidence/github-actions-probes/bwncr/run-50421511648/`
+  (first run: `run-50419368339/`).
+
+Visual: screenshots read-open 1 frame(s), sha256 49263c3ab705daba74550b5d365bf9fa4d60b2d9310882f564ad71227532cc91, verdict recorded, PNGs deleted
+CI: backend=github (ROUTE_DECISION backend=github kind=full run=50421511648); first tried groundbox -> failed: e2e job red on missing '(selftest, must fail)' marker (run 50419368339); circle unavailable (token invalid/suspended); fallback github
+
+No bump: 0.2.5 keeps its bytes (the hosted proof was renewed on them and the
+package rebuilt byte-identically). README is packed, so its drift waits for
+the next version bump.
+
+## Top-up re-gate (2026-12-21) — both symbols absent at pin and tip, audit-close
+
+Skills: superpowers/using-superpowers,writing-plans,verification-before-completion (test-driven-development and systematic-debugging loaded; no surface and no failure triggered them); BeautifulRust/rust-best-practices,rust-review (rust-port not needed: no translation)
+
+Gate (evidence `ports/_shared/evidence/bwncr/topup-2026-12-21/`): the tail
+`## Next slice` row is pin-triggered for both blocked symbols and the campaign
+pin is still `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` (manifest and pin
+checkout HEAD re-measured), so both rows were re-gated short with fresh greps;
+no code, harness or package byte changed.
+
+- Licence MIT rank 0: `licence-gate` exit 0 (`bwncr: MIT  status=ported -> dispatchable`), `dispatch-gate` exit 0 (`OURS on main (status=ported): publish an Update, never an Add`), `precheck` exit 3 (already ported - continuation).
+- Merge state checked before any action: `horizon-rust/horizon-mods` main `mods/bwncr.toml` blob `b70a43ca347988baa3e1033fd429376568c9b176` (9,387 B) heads `0.2.5` (sha256 `aed9faaf…`, owners `["AdLf0208"]`, kind `native-mod`); no open PR carries the id (`gh pr list --state open --search bwncr` -> empty). `0.2.6` is unused and not used (evidence-only).
+- Delivered `bwncr.hmod` 27,578 B sha256 `aed9faaf8684e1e54f7f43689756385c68dd19c1e1d003e967dfd6188d25f636` (inside: version 0.2.5); manifest and `Cargo.toml` 0.2.5; `[native] horizon = 7ec3f5b…`, mixins `e59da909…`.
+- Carried jar census re-derived: `bwncr-neoforge-1.21.1-3.20.4.jar` 28,573 B sha256 `5ad29f3287e9c6f5b20638f051597918657886a0cdbc5123cf20505210584ac4`, 25 files, 9 classes, 3 lang files (1,200/1,303/1,249 B).
+- Harness pre-check (owner screenshot ruling): `tools/e2e.sh` launches `--offscreen` (line 162) and already captures `ctl screenshot "$SHOT_DIR/bwncr-options-mods.png"` (lines 274-277) in the same default leg; nothing to add.
+
+| gap row | fresh measurement at `7ec3f5b` | verdict |
+|---|---|---|
+| `blocked(no-post-hook-sound-counter)` | `SoundEngine::census` (sound_engine.rs:1278-1298) still exposes only events/instances/playing/handles/ticking/queued/`used` (in-use pool counts: +1 at start 1624, −1 on stop 1439/1733); `Audio::census` (audio.rs:3020) adds channels/decoded only; `ctl status` (game/runtime/control.rs:1907 `sounds` = audio.census, 1958 `heard` = audio.heard, 1959 `stopped_sounds`) confirms; `record_heard` (audio.rs:2561, called at 2664 etc.) still runs before `play_sound_allowed` (sound_engine.rs:1558 -> sound_engine/hooks.rs:180); a started/cumulative counter search in horizon-client-render + horizon-client finds nothing | still `blocked(no-post-hook-sound-counter)` |
+| `blocked(no-list-setting-kind)` | `SettingKind` (horizon-mod-vocab/content/mod_settings.rs:12-41) is Toggle/Choice/Range/Color; `SettingValue` (47-56) mirrors it; builders toggle/choice/range/color (153/158/169/187); no text or list kind; the port's `.horizon/sdk` copy is identical | still `blocked(no-list-setting-kind)` |
+
+No surface landed, so there is no new unit test, no red product run and no
+in-game assertion to add: the two conditional legs the brief reserves (paired
+sound counter; `silenceUs` editor) have no symbol to bind to. Coverage is
+unchanged.
+
+### Advisory tip probe (NOT a repin)
+
+`check-pin-updates.py` at the gate: pin `7ec3f5b46c2c`, latest `1284b03bed88`
+(1,819 commits ahead; the campaign pin is not moved by this slice). The current
+tip `38700e090f5d41d610182105102e805524684e30` was read for the three files
+only (raw fetch into `/tmp/opencode/bwncr-tipprobe-20261221/`, `tip-probe.log`):
+`census` (sound_engine.rs:1275) has the identical field set, `record_heard`
+(audio.rs:3388) still precedes `play_sound_allowed` (sound_engine.rs:1587), and
+`SettingKind` is still Toggle/Choice/Range/Color with the same four builders.
+A repin today would unblock neither row.
+
+### Hosted proof (Tier G)
+
+- No new run dispatched: no product byte changed, and the standing hosted proof
+  on the identical delivered bytes is run `50421511648`
+  (`ROUTE_DECISION backend=github kind=full`): ladder success (fmt/clippy
+  `EXIT:0`, unit 25 passed, package x2 identical, CHECK_EXIT=0, FITS_EXIT=0),
+  e2e `PASS` + `EXIT:0`, inverted SELFTEST `EXIT:1`; `mirror` redeployed the
+  same 27,578 B `aed9faaf…` package (`PACKAGE_DEPLOYED`), and the Options > Mods
+  frame was read-open, matched to the parsed ui dump (sha256
+  `49263c3ab705daba74550b5d365bf9fa4d60b2d9310882f564ad71227532cc91`) and
+  deleted.
+- Dry-run route at this gate (`route-dry-run.log`): `ROUTE_BACKEND=github`,
+  `ROUTE_KIND=full`, `ROUTE_RUNNER_LABEL=ubuntu-24.04`; rationale `GH queued:
+  GH unavailable: circuit-open: queue-stalled … GH queued backlog 49 >= 20;
+  Cloudflare ineligible (platform boundary) … Sengi unavailable
+  (credits-exhausted) … Groundbox unavailable (quota-exhausted) … CircleCI
+  token invalid/suspended`; `GH_CORE_PCT=87`, `GH_ACTIVE_JOBS=13`. A fresh
+  dispatch would only queue behind 49 runs for bytes already proven.
+
+Visual: headless (evidence-only audit-close: no in-game leg ran in this slice; the standing hosted proof run 50421511648 on the unchanged bytes already covers the in-game legs), no frames, no visual claim
+
+CI: backend=github (ROUTE_DECISION backend=github kind=full; dry-run route at gate 2026-12-21: ROUTE_BACKEND=github ROUTE_KIND=full, GH core 87%, GH queued backlog 49, circuit-open; no new run dispatched on the unchanged 0.2.5 bytes — standing hosted proof run 50421511648); single backend: no other backend tried
+
+No bump: 0.2.5 keeps its bytes. README drift stays recorded (it is packed in
+the `.hmod`), waiting for the next version bump.
+
+## Re-cut to `ee172b7` / 26.4.1 and pin-trigger re-probe (2026-12-25) — 0.2.6
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
+Gate (evidence `ports/_shared/evidence/bwncr/recut-ee172b7/gate-probe.log`): the tail
+`## Next slice` row is pin-triggered for both blocked symbols, and the campaign pin moved
+to Horizon **`ee172b7b26ebc080a62d0914363e5e3c4de68c84`** + mixins
+`4b21053b491513f3991272cca1898e39889de06c`, launcher `0.2.123`, game **26.4.1**, so the
+pin trigger fired and the frozen `7ec3f5b`/26.3 package was re-cut before any compile.
+
+- Licence MIT rank 0: `licence-gate.py` exit 0 (`bwncr: MIT  status=ported ->
+  dispatchable`), `dispatch-gate.py` exit 0 (`OURS on main (status=ported): publish
+  an Update, never an Add`), `precheck-mod.py` exit 3 (already-ported continuation).
+- Merge state checked before any action: `horizon-rust/horizon-mods` main
+  `mods/bwncr.toml` blob `b70a43ca347988baa3e1033fd429376568c9b176` (9,387 B)
+  heads `0.2.5` (sha256 `aed9faaf…`, owners `["AdLf0208"]`, kind `native-mod`);
+  `gh pr list -R horizon-rust/horizon-mods --state open --search bwncr` -> `[]`.
+  `0.2.6` was unused and is spent on this re-cut.
+- Delivered 0.2.5 package re-measured `27,578` B sha256
+  `aed9faaf8684e1e54f7f43689756385c68dd19c1e1d003e967dfd6188d25f636`;
+  manifest and `Cargo.toml` 0.2.5, `[native] game = "26.3"`.
+- Harness pre-check (owner screenshot ruling): `tools/e2e.sh` launches `--offscreen`
+  (line 162) and captures `ctl screenshot "$SHOT_DIR/bwncr-options-mods.png"` in the
+  same default e2e leg (lines 274-277); nothing to add.
+
+| gap row | fresh measurement at `ee172b7` | verdict |
+|---|---|---|
+| `blocked(no-post-hook-sound-counter)` | `SoundEngine::census` (`horizon-client-render/src/sound_engine.rs:1274-1294`) still exposes only `events`/`instances`/`playing`/`handles`/`ticking`/`queued`/`used` (in-use pool counts, not cumulative starts); `Audio::census` (`audio.rs:3965-3978`) adds `channels`/`decoded`/`decoded_mib`; `ctl status` (`horizon-client/src/game/runtime/control.rs:2223,2274-2275`) still builds `sounds` from `audio.census()` and `heard` from `audio.heard`, and `record_heard` (`audio.rs:3490`, called at 3611/3639/3703/3757/3821/3895) still runs before `play_sound_allowed` (`sound_engine.rs:1586` -> `sound_engine/hooks.rs:183`); a started/cumulative counter search across `horizon-client-render` + `horizon-client/src/game/runtime` returns 0 hits | still `blocked(no-post-hook-sound-counter)` |
+| `blocked(no-list-setting-kind)` | `SettingKind` (`ports/_shared/sdk/ee172b7/crates/horizon-mod-vocab/src/content/mod_settings.rs:12-41`) is still Toggle/Choice/Range/Color; `SettingValue` (47-56) mirrors it; builders are `toggle`/`choice`/`range`/`color` (197/202/213/231 and 425/433/445/459) — no text or list kind | still `blocked(no-list-setting-kind)` |
+
+No conditional leg the brief reserves (paired started-sound counter; `silenceUs` editor)
+has a symbol to bind to. **Re-cut is the product change**: the pinned package identity
+makes every `7ec3f5b` package unbuildable at `ee172b7`, so `0.2.5 -> 0.2.6` restores
+buildability at 26.4.1 and re-proves every shipped family on the new bytes.
+
+### Re-cut (`bash ports/tools/repin-port.sh bwncr --bump patch --apply`, exit 0)
+
+- `horizon-mod.toml`: `version` `0.2.5 -> 0.2.6`, `[native] game` `26.3 -> 26.4.1`,
+  `horizon` `7ec3f5b… -> ee172b7b26ebc080a62d0914363e5e3c4de68c84`, `mixins`
+  `e59da909… -> 4b21053b491513f3991272cca1898e39889de06c`.
+- `Cargo.toml` `0.2.5 -> 0.2.6` and its pin comment `26.3 -> 26.4.1`; `README.md` pin
+  paragraph; `tools/e2e.sh` `SHARED` -> `ports/_shared/bin/horizon-ee172b7` and `RES`
+  default -> prepared 26.4.1 resources.
+- `.horizon/sdk/` staged from `ports/_shared/sdk/ee172b7/` (`build = ee172b7…`).
+- `src/` **byte-identical to 0.2.5**: `runtime.rs` `0b300267c285`; zero hits for the
+  `ee172b7` breaking-surface ids (`use_animation`, `Registrar::*_capability*`,
+  `ScreenSlot`, `BlockProviderOf`/`EntityProviderOf`/`ItemProviderOf`/`LivingHealEvent`,
+  `BlockCapabilityDiscovery`), so no glue adaptation was needed.
+
+### Hosted proof (Tier G primary, `ports/tools/gh-slice.sh`)
+
+`prepare` pushed `6ab8508130ec3c34a1eae8170afb93e2666acbd2` to
+`AdLf0208/bad_wither_no_cookie_reloaded@test/github-actions-bwncr`. Explicit
+`dispatch` was refused by queue admission (`GH queued backlog 22 >= 20`; Sengi
+circuit-open, Groundbox quota-exhausted, Circle token invalid); the push-triggered
+twin **51675983749** (`ROUTE_DECISION backend=github kind=full
+runner_label=ubuntu-24.04`, conclusion `success`, `JOBS ladder=success e2e=success`)
+is the delivery run. Logs mirrored to
+`ports/_shared/evidence/github-actions-probes/bwncr/run-51675983749/`:
+
+- `fmt.log EXIT:0`; `clippy.log EXIT:0` (0 warnings); `unit.log` **25 passed, 0 failed,
+  EXIT:0**.
+- Package built twice byte-identical: `BUILD_CMP=identical`, **27,610 B**, sha256
+  `bf4f447feff889c6c3b7cc9452c3139d4fd831d5bfb205a9e0c4efd0b85e7129`;
+  `package-check.log` `bwncr 0.2.6 (native-mod, format
+  native-1/ee172b7…/4b21053b…, for 26.4.1)` `CHECK_EXIT:0`; `package-fits.log`
+  `ee172b7  made for` `FITS_EXIT:0`; `PACKAGE_DEPLOYED` to `ports/bwncr/bwncr.hmod`.
+- Default e2e `e2e-transcript.log`: `PASS: defaults, upstream rules, custom list,
+  config file, Options > Mods toggles, live listen prints, debug log lines, the
+  client-local listen feed a guest cannot read, unmodded control` + `EXIT:0`.
+- Inverted `e2e-selftest.log`: `FAIL: selftest (selftest, must fail): missing 'bwncr:
+  this line is not in the chat'` + `EXIT:1`.
+- `SHOT_GATE=PASS frames=1`; `verify-sdk-package.py bwncr` 1/1 exit 0.
+
+### Coverage (0.2.6 on `ee172b7` / 26.4.1)
+
+| jar family | status | proof |
+|---|---|---|
+| five upstream sound rules + `silenceUs` custom list | tested | e2e phases 1–3 (`/bwncr check`, config rewrite) |
+| `/bwncr` command set + config file | tested | e2e phases 1–3, unmodded control phase 5 |
+| `debugMode` server console log | tested | e2e phase 4d (`[bwncr] debug:` lines) |
+| Options > Mods toggles (5 booleans) | tested | e2e phase 4c + read-open frame |
+| `/bwncr-listen` live chat prints + `/bwncr-heard` feed + LAN guest isolation | tested | e2e phases 4, 4b |
+| audible half (engine-started sound counter) | blocked(`no-post-hook-sound-counter`) | re-probed above at `ee172b7`; unit-tested `sound = None` boundary |
+| `silenceUs` GUI editor | blocked(`no-list-setting-kind`) | re-probed above at `ee172b7`; file/command path tested |
+| wither block-griefing (brief premise) | not ported | jar has no block/damage code (`FINDINGS.md` §5) |
+
+### Changelog (0.2.6)
+
+> Re-cut at Horizon `ee172b7b26ebc080a62d0914363e5e3c4de68c84` + mixins
+> `4b21053b491513f3991272cca1898e39889de06c`, launcher `0.2.123`, game **26.4.1**.
+> No behaviour change: `src/` is byte-identical to 0.2.5 and none of
+> the breaking surface ids touches this port; only the manifest pin, version, README and
+> harness defaults moved. Both pin-triggered blocked rows (`no-post-hook-sound-counter`,
+> `no-list-setting-kind`) were re-probed at `ee172b7` and remain absent. Full in-game
+> scenario re-proven on hosted run 51675983749 (25 unit tests, package x2 identical,
+> PASS + `EXIT:0`, inverted SELFTEST `EXIT:1`, 1 frame read-open). Supersedes 0.2.5
+> (ours on main; Update).
+
+Visual: screenshots read-open 1 frame(s), sha256 280b8cd1647f5a9ab1eb306c1ac8c5d3d4053ded13323c90830ccf41c52361b4, verdict recorded, PNGs deleted
+CI: backend=github (ROUTE_DECISION backend=github kind=full runner_label=ubuntu-24.04 run=51675983749); single backend: no other backend tried (explicit dispatch refused by queue backlog 22 >= 20; push-triggered twin ran on github)
+
+## Next slice
+
+**Hold both rows at the pin trigger; nothing is workable at `ee172b7`.** Gap lines:
+`blocked(no-post-hook-sound-counter)` and `blocked(no-list-setting-kind)` above, both
+re-probed with exact cites at `ee172b7` on 2026-12-25. Re-probe only when a new pin is
+adopted. If a cumulative started-sound counter appears: paired leg, silenced
+`entity.wither.spawn` counter unchanged exact vs allowed `entity.cow.ambient` counter +1
+exact through `ctl status`, with `SELFTEST=1` inverting to FAIL `EXIT:1` naming the
+observed counters. If a text/list `SettingKind` appears: Options > Mods shows a
+`silenceUs` editor, a name set there persists and `/bwncr check` silences it exact.
+Fits `logic` tier; no new half needed.

@@ -3,12 +3,12 @@
 # Minecraft Java 1.21.1 NeoForge, commit 112fa60559f1152141eb38515c9b85ada36b3b9f of
 # https://gitlab.com/kreezxil/BadWitherNoCookie. Clean-room Rust rewrite: the upstream
 # source was read for its rules only, no Java code or asset is translated. The port
-# targets Horizon 26.3 at the pin in horizon-mod.toml and stays local-only until the
+# targets Horizon 26.4.1 at the pin in horizon-mod.toml and stays local-only until the
 # maintainer approves publishing (ARCHITECTURE.md section 8); publishable under MIT.
 #
 # Cargo's package name and version are not the mod's identity: horizon-mod.toml is.
 name = "bwncr"
-version = "0.2.2"
+version = "0.2.6"
 edition = "2024"
 license = "MIT"
 description = "Bad Wither No Cookie Reloaded for Horizon: the sound-silencing policy"

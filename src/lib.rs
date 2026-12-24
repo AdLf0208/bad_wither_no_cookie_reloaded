@@ -19,8 +19,9 @@ pub mod support;
 
 use mod_api::{
     self, ClientHost, CommandEvent, ConfigLoadingEvent, ConfigReloadingEvent, Flow, Hooks,
-    HostSide, LoopContext, PlaySoundEvent, RegisterClientCommandsEvent, RegisterCommandsEvent,
-    RegisterConfigsEvent, RunModCommandEvent, ServerHost,
+    HostSide, LevelTickPostEvent, LoopContext, PlaySoundEvent, RegisterClientCommandsEvent,
+    RegisterCommandsEvent, RegisterConfigsEvent, Registrar, RegistrationContext,
+    RunModCommandEvent, ServerHost, ServerTickEvent, ServerTickPhase,
 };
 
 /// The hook object: it holds nothing. The switches, the listen switch and the heard names
@@ -31,6 +32,12 @@ struct Mod;
 
 #[mod_api::horizon_mod]
 impl Hooks for Mod {
+    /// The Options > Mods page: upstream's ConfigurationScreen fields as toggles
+    /// (the custom list has no setting kind, so it stays file/command-only).
+    fn register(&self, registrar: &mut dyn Registrar, _cx: &RegistrationContext) {
+        support::declare_settings(registrar);
+    }
+
     /// Declare `config/bwncr-common.toml` (NeoForge's COMMON config for this mod), written
     /// with upstream's defaults when the file is missing.
     fn register_configs(&self, _host: HostSide, event: &mut RegisterConfigsEvent<'_>) {
@@ -81,5 +88,24 @@ impl Hooks for Mod {
     /// on, the name is also recorded for `/bwncr heard`.
     fn play_sound(&self, _context: &dyn LoopContext, event: &mut PlaySoundEvent<'_>) {
         support::about_to_play(event);
+    }
+
+    /// The end of an authoritative server tick: the World phase where
+    /// `Messages::console_log` may run, so the debug names `play_sound` queued
+    /// (it has no host) are written to the server log here.
+    fn server_tick(&self, host: &mut dyn ServerHost, event: &mut ServerTickEvent<'_>) {
+        if matches!(event.phase, ServerTickPhase::ServerTickEnd { .. }) {
+            support::drain_debug(host);
+        }
+    }
+
+    /// A level tick finished on this side: on the client, refresh the GUI toggles
+    /// the sound hook ANDs with the common switches, and print the live-listen
+    /// names queued since the last tick (`play_sound` has no host for either).
+    fn level_tick_post(&self, host: HostSide<'_>, _event: &mut LevelTickPostEvent) {
+        if let HostSide::Client(client) = host {
+            support::refresh_gui(client);
+            support::drain_live(client);
+        }
     }
 }
