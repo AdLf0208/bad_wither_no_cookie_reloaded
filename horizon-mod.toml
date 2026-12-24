@@ -1,14 +1,15 @@
 id = "bwncr"
 name = "Bad Wither No Cookie Reloaded"
-version = "0.2.2"
+version = "0.2.6"
 description = """Silences the server-wide Wither spawn and death broadcasts, the wandering trader's
 and llama's ambient calls, the Ender Dragon's death and the Thunder broadcast, plus any sound
 name added to the config's own list — on this client, before the sound engine plays it, which is
 what the original's PlaySoundEvent listener does. A config file keeps the switches, and /bwncr
-status|check|silence|allow|reload report and edit them; the client-only /bwncr-listen and
-/bwncr-heard [n] record the names of the sounds this client hears — its own, never another
-player's — so a player can find the ones to add. The original's
-debug log is not carried (a mod has no logger here), and the config file's comments and list
+status|check|silence|allow|reload report and edit them; the client-only /bwncr-listen prints
+each heard sound name to chat as it arrives and /bwncr-heard [n] lists the recent ones — its own,
+never another player's — so a player can find the ones to add. With debugMode on, every intercepted
+sound name is also written to the server log as a [bwncr] debug line. An Options > Mods page
+mirrors the switches as toggles this client can narrow further; the config file's comments and list
 layout are the port's own."""
 authors = ["Kreezxil", "Eleksploded", "AdLf0208"]
 # A native mod: Rust in src/, compiled by the launcher against the game build [native] pins,
@@ -24,6 +25,6 @@ side = "both"
 capabilities = ["registries"]
 
 [native]
-game = "26.3"
-horizon = "7ec3f5b46c2cd06bff377e8080bffef3e7edff19"
-mixins = "e59da9094f0c2fdda6c627fe9eff22dec6a906f0"
+game = "26.4.1"
+horizon = "ee172b7b26ebc080a62d0914363e5e3c4de68c84"
+mixins = "4b21053b491513f3991272cca1898e39889de06c"

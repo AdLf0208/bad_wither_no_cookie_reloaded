@@ -1,9 +1,9 @@
 # Bad Wither No Cookie Reloaded for Horizon
 
 Clean-room Rust port of **Bad Wither No Cookie Reloaded 3.20.4** (`bwncr`, MIT,
-Kreezxil / Eleksploded) for Minecraft 26.3 on the Horizon SDK at nightly
-`7ec3f5b46c2cd06bff377e8080bffef3e7edff19` (mixins
-`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`).
+Kreezxil / Eleksploded) for Minecraft 26.4.1 on the Horizon SDK at nightly
+`ee172b7b26ebc080a62d0914363e5e3c4de68c84` (mixins
+`4b21053b491513f3991272cca1898e39889de06c`).
 
 The mod silences sounds by name — the wither's spawn and death broadcast, the wandering
 trader's and llama's ambient calls, the ender dragon's death and the thunder broadcast —
